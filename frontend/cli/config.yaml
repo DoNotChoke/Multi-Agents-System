@@ -1,0 +1,14 @@
+# AI-6 Chainlit Configuration File
+default_model_id: "gpt-5.4-mini"
+tools_dir: "${HOME}/multi-agents/backend/tools"
+mcp_tools_dir: "${HOME}/multi-agents/backend/mcp_tools"
+memory_dir: "${HOME}/multi-agents/memory/cli"
+checkpoint_interval: 3
+
+# Provider configuration
+provider_config:
+  openai:
+    api_key: ${OPENAI_API_KEY}
+    default_model: "gpt-5.4"
+  ollama:
+    model: "qwen2.5-coder:32b"

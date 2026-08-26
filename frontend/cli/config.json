@@ -1,0 +1,21 @@
+{
+  "default_model_id": "gpt-4o",
+  "tools_dir": "backend/tools",
+  "mcp_tools_dir": "backend/mcp_tools",
+  "memory_dir": "memory/cli",
+  "checkpoint_interval": 3,
+  "provider_config": {
+    "openai": {
+      "api_key": "${OPENAI_API_KEY}",
+      "default_model": "gpt-5.4-mini"
+    },
+    "ollama": {
+      "model": "qwen2.5-coder:32b"
+    }
+  },
+  "tool_config": {
+    "claude": {
+      "api_key": "${ANTHROPIC_API_KEY}"
+    }
+  }
+}

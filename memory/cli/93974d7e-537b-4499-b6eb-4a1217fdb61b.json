@@ -1,0 +1,673 @@
+{
+    "session_id": "93974d7e-537b-4499-b6eb-4a1217fdb61b",
+    "title": "Untitled session ~93974d7e-537b-4499-b6eb-4a1217fdb61b",
+    "messages": [
+        {
+            "content": "What tools do you have?",
+            "role": "user"
+        },
+        {
+            "content": "I have access to these tools:\n\n- `functions.python_test_runner` \u2014 run Python `unittest` tests in a directory\n- `functions.bootstrap` \u2014 restart the program\n- `functions.load_session` \u2014 load a saved session by ID\n- `functions.get_session_id` \u2014 get the current session ID\n- `functions.list_sessions` \u2014 list available sessions in memory\n- `functions.delete_session` \u2014 delete a session by ID\n- `functions.echo` \u2014 write content to a file\n- `functions.pwd` \u2014 print the working directory\n- `functions.cat` \u2014 display file contents\n- `functions.awk` \u2014 run awk\n- `functions.sed` \u2014 run sed\n- `functions.ls` \u2014 list directory contents\n- `functions.patch` \u2014 apply a patch\n\nI also have:\n\n- `multi_tool_use.parallel` \u2014 run multiple compatible `functions.*` tools in parallel\n\nIf you want, I can also tell you which ones are best for inspecting files, editing files, or running tests.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "I want to create a command-line tool for interacting with Github using the gh CLI (already installed and configured) similar to the tools in /backend/tools. How do you propose to do that?",
+            "role": "user"
+        },
+        {
+            "content": "A good way to do it is to treat `gh` as the execution backend and add a thin, well-structured wrapper layer in `/backend/tools` that exposes a small set of safe, composable commands.\n\n## Proposal\n\n### 1. Create one tool module per GitHub task\nRather than making one giant \u201cgithub\u201d tool, create focused tools like:\n\n- `github_repo_info`\n- `github_pr_list`\n- `github_pr_create`\n- `github_pr_view`\n- `github_pr_comment`\n- `github_issue_list`\n- `github_issue_create`\n- `github_issue_comment`\n- `github_release_list`\n- `github_workflow_list`\n- `github_workflow_run`\n\nThis mirrors the style of many tool collections: each tool has a narrow purpose and a clear schema.\n\n### 2. Back each tool with `gh` subcommands\nEach tool should just map to a `gh` command, for example:\n\n- `github_pr_list` \u2192 `gh pr list`\n- `github_pr_view` \u2192 `gh pr view <number>`\n- `github_issue_create` \u2192 `gh issue create`\n- `github_repo_info` \u2192 `gh repo view`\n\nPrefer `--json` output when possible so the tool can return structured data instead of parsing human-readable text.\n\n### 3. Return structured JSON from every tool\nThis is the biggest quality-of-life improvement.\n\nExample:\n- run `gh pr list --json number,title,state,author,url`\n- parse the result\n- return a JSON object/array from the tool\n\nThis makes the tools easy to consume from the assistant and reduces brittle text parsing.\n\n### 4. Use a shared command runner\nImplement one common helper in `/backend/tools` that:\n\n- validates inputs\n- constructs the `gh` command\n- executes it\n- captures stdout/stderr/exit code\n- normalizes errors\n- parses JSON if requested\n\nThen each GitHub tool becomes a thin adapter.\n\n### 5. Keep authentication/config external\nSince `gh` is already installed and configured, the tool layer should not manage auth unless explicitly needed. Just inherit the existing environment so it uses the user\u2019s current `gh auth status`, repo context, and config.\n\n### 6. Support repository context explicitly\nFor reliability, each tool should optionally accept:\n\n- `owner`\n- `repo`\n- `hostname` if needed\n- `cwd` or repo path context if your backend needs it\n\nThat way you can avoid ambiguity when the current directory isn\u2019t a git repo.\n\n### 7. Decide on a minimal safe initial surface\nI\u2019d start with read-only tools first:\n\n- repo info\n- PR list/view\n- issue list/view\n- workflow list\n- release list\n\nThen add write actions later:\n\n- comment\n- create issue\n- create PR\n- merge PR\n- edit labels\n- trigger workflow\n\nThat keeps the first version low-risk and easier to validate.\n\n---\n\n## Suggested implementation shape\n\n### Example internal interface\nA shared runner like:\n\n- `runGh(args: string[], options?: { cwd?: string; json?: boolean }): Promise<Result>`\n\nThen a tool definition might look like:\n\n- input schema:\n  - `owner?: string`\n  - `repo?: string`\n  - `limit?: number`\n- implementation:\n  - build `gh pr list --repo owner/repo --limit N --json ...`\n  - execute\n  - parse JSON\n  - return output\n\n---\n\n## Good design choices\n\n### Prefer `gh --json` over text scraping\nExamples:\n- `gh pr list --json number,title,state,author,updatedAt,url`\n- `gh issue list --json number,title,state,author,url`\n- `gh repo view --json name,description,stargazerCount,forkCount,visibility`\n\n### Add a generic escape hatch\nA single advanced tool like `github_exec` can be useful for internal/admin use:\n\n- accepts a restricted set of `gh` subcommands or a validated argument array\n- returns raw output or parsed JSON\n\nBut I would not expose this as the primary public interface unless you trust the caller, because it\u2019s easier to misuse.\n\n### Normalize errors\nIf `gh` fails, return:\n- exit code\n- stderr\n- command name\n- a friendly message\n\nThat makes debugging much easier.\n\n---\n\n## Security/safety considerations\n\n- Avoid shell interpolation; pass args as an array to the process runner.\n- Validate repo identifiers and numeric inputs.\n- For write actions, consider separate tools or explicit `confirm: true` flags.\n- Be careful with commands that can mutate state broadly, like `gh repo sync`, `gh issue delete`, or workflow dispatches.\n- If the backend is multi-user, make sure `gh` credentials are not shared across users accidentally.\n\n---\n\n## Recommended first milestone\n\nI\u2019d implement these first:\n\n1. `github_repo_view`\n2. `github_pr_list`\n3. `github_pr_view`\n4. `github_issue_list`\n5. `github_issue_view`\n\nThen add:\n\n6. `github_pr_comment`\n7. `github_issue_comment`\n8. `github_issue_create`\n9. `github_pr_create`\n\n---\n\n## If you want the simplest possible design\nCreate a single wrapper tool:\n\n- `github`\n- input: `{ action: \"pr_list\" | \"issue_view\" | ... , args: {...} }`\n- internally dispatches to `gh`\n\nThis is fast to build, but less discoverable and less type-safe than separate tools.\n\n---\n\nIf you want, I can next sketch:\n1. the directory/file layout for `/backend/tools`,  \n2. a concrete TypeScript implementation pattern, or  \n3. the exact tool schemas for the first 5 GitHub commands.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "Read the code first, understand the architecture",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_f58fa0feabf8490d8389af06937dee84",
+                    "name": "pwd",
+                    "arguments": "{\"args\": \"\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_b767ec2d4718403aa92d63ba2fbe31bb",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_f4cad7e554e54c1fbbb9703ef22192b4",
+                    "name": "list_sessions",
+                    "arguments": "{}",
+                    "required": []
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "/home/ezycloudx-admin/multi-agents\n",
+            "role": "tool",
+            "name": "pwd",
+            "tool_call_id": "tool_f58fa0feabf8490d8389af06937dee84"
+        },
+        {
+            "content": "total 32\ndrwxrwxr-x  6 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 .\ndrwxr-x--- 18 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:39 ..\ndrwxrwxr-x  8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 backend\n-rw-rw-r--  1 ezycloudx-admin ezycloudx-admin  179 Aug 27 00:21 .env\ndrwxrwxr-x  4 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:17 frontend\ndrwxrwxr-x  3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 memory\n-rw-rw-r--  1 ezycloudx-admin ezycloudx-admin   99 Aug 26 22:52 requirements.txt\ndrwxrwxr-x  5 ezycloudx-admin ezycloudx-admin 4096 Aug 26 22:51 venv\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_b767ec2d4718403aa92d63ba2fbe31bb"
+        },
+        {
+            "content": "Available sessions:\n{\"93974d7e-537b-4499-b6eb-4a1217fdb61b\": {\"title\": \"Untitled session ~93974d7e-537b-4499-b6eb-4a1217fdb61b\", \"filename\": \"/home/ezycloudx-admin/multi-agents/memory/cli/93974d7e-537b-4499-b6eb-4a1217fdb61b.json\"}, \"f13884a6-363e-4681-a33d-a7eb309c301d\": {\"title\": \"Untitled session ~f13884a6-363e-4681-a33d-a7eb309c301d\", \"filename\": \"/home/ezycloudx-admin/multi-agents/memory/cli/f13884a6-363e-4681-a33d-a7eb309c301d.json\"}}",
+            "role": "tool",
+            "name": "list_sessions",
+            "tool_call_id": "tool_f4cad7e554e54c1fbbb9703ef22192b4"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_e8d17baea2d941eba2ee28d527c2782f",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_546ed123dc3647d7a62144a7e274dd08",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_51316bb3616146c88d8ece1fa06351d1",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend -R | sed -n '1,220p'\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 2547,
+                "output_tokens": 80
+            }
+        },
+        {
+            "content": "total 32\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 .\ndrwxrwxr-x 6 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 ..\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:39 engine\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin    0 Aug 26 22:49 __init__.py\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:54 llm_providers\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 mcp_tools\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:54 object_model\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:54 __pycache__\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 tools\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_e8d17baea2d941eba2ee28d527c2782f"
+        },
+        {
+            "content": "total 32\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 ..\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 base\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:52 bootstrap\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:50 file_system\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin    0 Aug 26 23:01 __init__.py\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 memory\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 __pycache__\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:52 test_runner\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_546ed123dc3647d7a62144a7e274dd08"
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/ls -la backend -R '|' sed -n 1,220p\n\n  STDOUT:\nbackend:\ntotal 32\ndrwxrwxr-x 8 1000 1000 4096 Aug 27 00:29 .\ndrwxrwxr-x 6 1000 1000 4096 Aug 27 00:29 ..\ndrwxrwxr-x 3 1000 1000 4096 Aug 27 00:39 engine\n-rw-rw-r-- 1 1000 1000    0 Aug 26 22:49 __init__.py\ndrwxrwxr-x 3 1000 1000 4096 Aug 26 23:54 llm_providers\ndrwxrwxr-x 2 1000 1000 4096 Aug 27 00:29 mcp_tools\ndrwxrwxr-x 3 1000 1000 4096 Aug 26 23:54 object_model\ndrwxrwxr-x 2 1000 1000 4096 Aug 26 23:54 __pycache__\ndrwxrwxr-x 8 1000 1000 4096 Aug 27 00:24 tools\n\nbackend/engine:\ntotal 64\ndrwxrwxr-x 3 1000 1000  4096 Aug 27 00:39 .\ndrwxrwxr-x 8 1000 1000  4096 Aug 27 00:29 ..\n-rw-rw-r-- 1 1000 1000  5171 Aug 27 00:29 config.py\n-rw-rw-r-- 1 1000 1000 24795 Aug 27 00:39 engine.py\n-rw-rw-r-- 1 1000 1000     0 Aug 26 23:58 __init__.py\ndrwxrwxr-x ... (7017 more, please see e.stdout)\n\n  STDERR:\n/usr/bin/ls: cannot access '|': No such file or directory\n/usr/bin/ls: cannot access 'sed': No such file or directory\n/usr/bin/ls: cannot access '1,220p': No such file or directory\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_51316bb3616146c88d8ece1fa06351d1"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_456f76165ec74fe895e52b37fb8d22ec",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools/base && echo '---' && find backend/tools -maxdepth 3 -type f | sort\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_9730f4c5fafe43d3937e6c800688afe5",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/engine && echo '---' && find backend/engine -maxdepth 2 -type f | sort\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_8954924bed00470982e1203869388676",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/object_model && echo '---' && find backend/object_model -maxdepth 3 -type f | sort\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 3722,
+                "output_tokens": 132
+            }
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/ls -la backend/tools/base '&&' echo --- '&&' find backend/tools -maxdepth 3 -type f '|' sort\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/ls: unrecognized option '---'\nTry '/usr/bin/ls --help' for more information.\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_456f76165ec74fe895e52b37fb8d22ec"
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/ls -la backend/engine '&&' echo --- '&&' find backend/engine -maxdepth 2 -type f '|' sort\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/ls: unrecognized option '---'\nTry '/usr/bin/ls --help' for more information.\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_9730f4c5fafe43d3937e6c800688afe5"
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/ls -la backend/object_model '&&' echo --- '&&' find backend/object_model -maxdepth 3 -type f '|' sort\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/ls: unrecognized option '---'\nTry '/usr/bin/ls --help' for more information.\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_8954924bed00470982e1203869388676"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_e87aab5eb56942ecaef57a0b8142b572",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools/base\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_e8ebf57fa6914bc4aca3715451c809e4",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/engine\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_7901cbf818264ae7bde6121062ffb00c",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/object_model\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 4107,
+                "output_tokens": 73
+            }
+        },
+        {
+            "content": "total 16\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 ..\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  938 Aug 27 00:06 command_tool.py\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 __pycache__\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_e87aab5eb56942ecaef57a0b8142b572"
+        },
+        {
+            "content": "total 64\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin  4096 Aug 27 00:39 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin  4096 Aug 27 00:29 ..\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  5171 Aug 27 00:29 config.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin 24795 Aug 27 00:39 engine.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin     0 Aug 26 23:58 __init__.py\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin  4096 Aug 27 00:39 __pycache__\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin     0 Aug 26 23:58 README.md\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  2223 Aug 26 23:58 session_manager.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  4224 Aug 26 23:58 session.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  2656 Aug 27 00:05 summarizer.py\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_e8ebf57fa6914bc4aca3715451c809e4"
+        },
+        {
+            "content": "total 28\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:54 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 ..\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  342 Aug 26 23:54 __init__.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin 1411 Aug 26 22:59 llm_provider.py\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin 1130 Aug 26 22:59 message.py\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:54 __pycache__\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  575 Aug 26 22:59 tool.py\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_7901cbf818264ae7bde6121062ffb00c"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_14ffd5ce21874697aea058c129d479f1",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/base/command_tool.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_791e65dacf1c472481ed4e7c1631e702",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/object_model/tool.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_cebe16260ef5473c94b66718dbd4b7ff",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/engine/engine.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 4884,
+                "output_tokens": 73
+            }
+        },
+        {
+            "content": "# pyrefly: ignore [missing-import]\nimport sh\nimport shlex\nfrom backend.object_model import Tool, Parameter\n\n\nclass CommandTool(Tool):\n    def __init__(self, command_name: str, user: str | None = None, doc_link: str = \"\"):\n        self.command_name = command_name\n        self.user = user\n        description = f'{command_name} tool. ' + f'See {doc_link}' if doc_link else ''\n        parameters = [Parameter(name='args', type='string', description=f'command-line arguments for {command_name}')]\n        required = {'args'}\n        super().__init__(\n            name=command_name,\n            description=description,\n            parameters=parameters,\n            required=required\n        )\n\n    def run(self, **kwargs):\n        args = shlex.split(kwargs['args'])\n        if self.user is not None:\n            return sh.sudo('-u', self.user, self.command_name, *args)\n        else:\n            return getattr(sh, self.command_name)(*args)",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_14ffd5ce21874697aea058c129d479f1"
+        },
+        {
+            "content": "from abc import ABC, abstractmethod\nfrom dataclasses import dataclass\nfrom typing import NamedTuple\n\n\nclass Parameter(NamedTuple):\n    name: str\n    type: str\n    description: str\n\n\n@dataclass(slots=True)\nclass Tool(ABC):\n    name: str\n    description: str\n    parameters: list[Parameter]\n    required: set[str]\n\n    def configure(self, config: dict) -> None:\n        \"\"\"Optional: configure the tool with given parameters.\"\"\"\n\n\n    @abstractmethod\n    def run(self, **kwargs) -> str:\n        \"\"\"Execute the tool using the given arguments and return the result as a string.\"\"\"",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_791e65dacf1c472481ed4e7c1631e702"
+        },
+        {
+            "content": "import asyncio\nimport importlib.util\nimport inspect\nimport json\nimport os.path\nimport uuid\nfrom dataclasses import asdict\nfrom pathlib import Path\nfrom typing import Callable\n\nfrom backend.engine.config import Config\nfrom backend.engine.session import Session\nfrom backend.engine.session_manager import SessionManager\nfrom backend.engine.summarizer import Summarizer\nfrom backend.llm_providers.model_info import get_context_window_size\nfrom backend.object_model import (\n    LLMProvider, Tool, Usage, UserMessage, AssistantMessage, SystemMessage, ToolMessage, ToolCall\n)\nfrom backend.tools.base.command_tool import CommandTool\nfrom backend.tools.memory.delete_session import DeleteSession\nfrom backend.tools.memory.get_session_id import GetSessionId\nfrom backend.tools.memory.list_sessions import ListSessions\nfrom backend.tools.memory.load_session import LoadSession\n\n\ndef generate_tool_call_id(original_id: str = None) -> str:\n    \"\"\"\n    Generate a UUID for tool call identification.\n\n    Args:\n        original_id: Optional original ID to preserve for debugging\n\n    Returns:\n        A string ID for the tool call, prefixed with \"tool_\"\n    \"\"\"\n    return f\"tool_{uuid.uuid4().hex}\"\n\n\nclass Engine:\n    def __init__(self, config: Config):\n        self.default_model_id = config.default_model_id\n\n        # Store threshold ratio and calculate token threshold based on default model\n        self.summary_threshold_ratio = config.summary_threshold_ratio\n        context_window_size = get_context_window_size(self.default_model_id)\n        self.token_threshold = int(\n            context_window_size * config.summary_threshold_ratio\n        )\n\n        # Find LLM providers directory\n        llm_providers_dir = os.path.join(\n            os.path.dirname(os.path.dirname(__file__)), \"llm_providers\"\n        )\n        assert os.path.isdir(llm_providers_dir), (\n            f\"LLM providers directory not found: {llm_providers_dir}\"\n        )\n\n        # Discover available LLM providers\n        self.llm_providers = Engine.discover_llm_providers(\n            llm_providers_dir, config.provider_config\n        )\n        if not self.llm_providers:\n            raise ValueError(\"No LLM providers found or initialized\")\n        self.model_provider_map = {\n            model_id: llm_provider\n            for llm_provider in self.llm_providers\n            for model_id in llm_provider.models\n        }\n\n        # Discover available tools\n        tool_list = Engine.discover_tools(config.tools_dir, config.tool_config)\n\n        # Discover MCP tools\n        mcp_tool_list = Engine.discover_mcp_tools(config.mcp_tools_dir)\n\n        self.tool_dict = {t.name: t for t in tool_list + mcp_tool_list}\n\n        # Initialize session and session manager\n        self.session_manager = SessionManager(config.memory_dir)\n        self.session = Session(config.memory_dir)\n\n        # Session-related attributes\n        self.checkpoint_interval = config.checkpoint_interval\n        self.message_count_since_checkpoint = 0\n\n        # Instantiate the summarizer with the first LLM provider\n        self.summarizer = Summarizer(self.llm_providers[0])\n\n        # Register memory tools with the engine\n        self._register_memory_tools()\n\n        # Load previous session if session_id is provided and exists\n        if config.session_id:\n            available_sessions = self.session_manager.list_sessions()\n            if config.session_id in available_sessions:\n                self.session = Session(config.memory_dir)  # Create a new session object\n                self.session.load(config.session_id)  # Load from disk\n\n                # Load summary if available\n                # TODO: Implement loading summaries\n\n    @classmethod\n    def from_config_file(cls, config_file: str) -> \"Engine\":\n        \"\"\"Create an Engine instance from a configuration file.\n\n        Parameters\n        ----------\n        config_file : str\n            Path to the configuration file (json, yaml, or toml)\n\n        Returns\n        -------\n        Engine\n            A configured Engine instance\n        \"\"\"\n        config = Config.from_file(config_file)\n        return cls(config)\n\n    @staticmethod\n    def discover_tools(tools_dir, tool_config):\n        tools = []\n        base_path = Path(tools_dir).resolve()  # e.g., /home/user/multi-agents/backend/tools\n        module_root_path = base_path.parents[1]  # Two levels up \u2192 /home/user/multi-agents\n        base_module = \"backend.tools\"  # Static base module for tools\n\n        # Walk through all .py files in the directory (recursive)\n        for file_path in base_path.rglob(\"*.py\"):\n            if file_path.name == \"__init__.py\":\n                continue\n\n            module_name = str(file_path)\n            try:\n                # Get the path relative to the Python root dir\n                relative_path = file_path.relative_to(module_root_path)\n\n                # Convert path parts to a valid Python module name\n                module_name = \".\".join(relative_path.with_suffix(\"\").parts)\n\n                # Validate it starts with the expected base_module\n                if not module_name.startswith(base_module):\n                    continue\n\n                # Load module from file\n                spec = importlib.util.spec_from_file_location(module_name, file_path)\n                if spec is None:\n                    continue\n\n                module = importlib.util.module_from_spec(spec)\n\n                try:\n                    spec.loader.exec_module(module)\n                except Exception:\n                    continue\n\n                # Inspect module for subclasses of Tool or CommandTool\n                for name, clazz in inspect.getmembers(module, inspect.isclass):\n                    if issubclass(clazz, Tool) and clazz.__module__ not in (\n                            Tool.__module__,\n                            CommandTool.__module__\n                    ):\n                        try:\n                            tool = clazz()\n                            conf = tool_config.get(tool.name, {})\n                            if conf:\n                                tool.configure(conf)\n                        except Exception:\n                            continue\n                        tools.append(tool)\n\n            except Exception as e:\n                # Handle any errors that occur during module loading\n                print(f\"Error loading module {module_name}: {e}\")\n                continue\n\n        return tools\n\n    @staticmethod\n    def discover_llm_providers(llm_providers_dir, provider_config):\n        providers = []\n\n        base_path = Path(llm_providers_dir).resolve()  # e.g., /home/user/multi-agents/backend/llm_providers\n        module_root_path = base_path.parents[1]  # Two levels up \u2192 /home/user/multi-agents\n        base_module = \"backend.llm_providers\"  # Base module for LLM providers\n\n        # Walk through all .py files in the directory (non-recursive)\n        for file_path in base_path.glob(\"*.py\"):\n            if file_path.name == \"__init__.py\":\n                continue\n\n            module_name = str(file_path)\n            try:\n                # Get the path relative to the Python root dir\n                relative_path = file_path.relative_to(module_root_path)\n\n                # Convert path parts to a valid Python module name\n                module_name = \".\".join(relative_path.with_suffix(\"\").parts)\n\n                # Validate it starts with the expected base_module\n                if not module_name.startswith(base_module):\n                    continue\n\n                # Load module from file\n                spec = importlib.util.spec_from_file_location(module_name, file_path)\n                if spec is None:\n                    continue\n\n                module = importlib.util.module_from_spec(spec)\n\n                try:\n                    spec.loader.exec_module(module)\n                except Exception:\n                    continue\n\n                # Inspect module for subclasses of LLMProvider\n                for name, clazz in inspect.getmembers(module, inspect.isclass):\n                    if (\n                            issubclass(clazz, LLMProvider)\n                            and clazz.__module__ != LLMProvider.__module__\n                    ):\n                        try:\n                            # Get configuration for this provider type\n                            provider_type = name.lower().replace(\"provider\", \"\")\n                            conf = provider_config.get(provider_type, {})\n                            if not conf:\n                                continue\n\n                            # Instantiate provider with configuration\n                            provider = clazz(**conf)\n                            providers.append(provider)\n                        except Exception:\n                            continue\n\n            except Exception as e:\n                # Handle any errors that occur during module loading\n                print(f\"Error loading module {module_name}: {e}\")\n                continue\n\n        return providers\n\n    @staticmethod\n    def discover_mcp_tools(mcp_tools_dir):\n        \"\"\"Discover MCP tools.\n\n        MCP client support isn't implemented yet (no `Client` class exists\n        in this codebase), so this currently just validates the directory\n        and returns no tools instead of raising.\n        \"\"\"\n        if not os.path.isdir(mcp_tools_dir):\n            raise ValueError(f\"MCP tools directory not found: {mcp_tools_dir}\")\n\n        return []\n\n    def _register_memory_tools(self):\n        \"\"\"Register memory management tools with the engine.\"\"\"\n        memory_tools = [\n            ListSessions(self),\n            LoadSession(self),\n            GetSessionId(self),\n            DeleteSession(self),\n        ]\n        for tool in memory_tools:\n            self.tool_dict[tool.name] = tool\n\n    def _checkpoint_if_needed(self):\n        \"\"\"Check if we need to save a checkpoint and do so if needed.\"\"\"\n        self.message_count_since_checkpoint += 1\n\n        # Only save if we've reached the checkpoint interval exactly\n        if self.message_count_since_checkpoint == self.checkpoint_interval:\n            self.session.save()\n            self.message_count_since_checkpoint = 0\n\n            # Check and summarize if above token threshold (80% of context window)\n            total_tokens = (\n                    self.session.usage.input_tokens + self.session.usage.output_tokens\n            )\n            if total_tokens >= self.token_threshold:\n                context_window_size = get_context_window_size(self.default_model_id)\n                print(\n                    f\"Session tokens ({total_tokens}) have reached {self.summary_threshold_ratio * 100}% \"\n                    f\"of context window ({context_window_size}). Summarizing...\"\n                )\n                self._summarize_and_reset_session()\n\n    def _summarize_and_reset_session(self):\n        \"\"\"\n        Summarize the current session, save detailed logs, and create a new session with the summary.\n        This is triggered when the session token count exceeds the threshold (80% of context window by default).\n        \"\"\"\n        # Save the current session before summarizing (ensure we have a complete record)\n        self.session.save()\n\n        # Generate summary using the first provider's model\n        summary = self.summarizer.summarize(\n            self.session.messages, self.default_model_id\n        )\n\n        # Append current session to the detailed log\n        self._append_to_detailed_log(self.session.session_id, summary)\n\n        # Store the old session ID for reference\n        old_session_id = self.session.session_id\n\n        # Create a new session with summary as the starting point\n        new_session = Session(self.session.memory_dir)\n        summary_message = SystemMessage(\n            content=f\"Summary of previous conversation (session {old_session_id}):\\n\\n{summary}\"\n        )\n\n        # Add an estimated token count for the summary message to track usage\n        # This is an approximation - in a production system you might want to use a tokenizer\n        estimated_summary_tokens = len(summary.split()) * 1.3  # Simple approximation\n\n        new_session.add_message(summary_message)\n\n        # Create a new Usage object with the estimated summary tokens (Usage is immutable)\n        new_session.usage = Usage(\n            input_tokens=int(estimated_summary_tokens), output_tokens=0\n        )\n\n        # Update session reference and ID\n        self.session = new_session\n        self.active_session_id = new_session.session_id\n\n        # Save the new session immediately\n        self.session.save()\n\n        print(\n            f\"Session summarized and reset. Previous session: {old_session_id}, New session: {new_session.session_id}\"\n        )\n\n    def _append_to_detailed_log(self, session_id, summary):\n        \"\"\"\n        Save detailed session logs including all messages and the generated summary.\n        This maintains a complete history even after summarization.\n\n        Args:\n            session_id: The ID of the session being summarized\n            summary: The generated summary text\n        \"\"\"\n        log_filename = os.path.join(\n            self.session.memory_dir, f\"{session_id}_detailed_log.json\"\n        )\n\n        # Convert Message objects to dictionaries for JSON serialization\n        message_dicts = [asdict(msg) for msg in self.session.messages]\n\n        # Include more metadata to make the logs more useful\n        detailed_log = dict(\n            session_id=session_id,\n            messages=message_dicts,  # All original messages as dictionaries\n            summary=summary,\n            token_count=self.session.usage.input_tokens\n                        + self.session.usage.output_tokens,\n            timestamp=str(uuid.uuid1().time),  # Using uuid1 time as a timestamp\n            context_window_size=get_context_window_size(self.default_model_id),\n        )\n\n        # Create parent directory if it doesn't exist\n        os.makedirs(self.session.memory_dir, exist_ok=True)\n\n        # Save the detailed log\n        with open(log_filename, \"w\") as f:\n            json.dump(detailed_log, f, indent=4)\n\n    def _send(\n            self, model_id, on_tool_call_func: Callable[[str, dict, str], None] | None\n    ) -> str:\n        llm_provider = self.model_provider_map.get(model_id)\n        if llm_provider is None:\n            raise RuntimeError(f\"Unknown model ID: {model_id}\")\n\n        try:\n            response = llm_provider.send(\n                self.session.messages, self.tool_dict, model_id\n            )\n        except Exception as e:\n            raise RuntimeError(f\"Error sending message to LLM: {e}\")\n\n        if response.tool_calls:\n            # Create a mapping of original IDs to new UUIDs if needed\n            id_mapping = {}\n\n            for tool_call in response.tool_calls:\n                # Check if we need to replace the ID with a UUID\n                if not tool_call.id or len(tool_call.id) < 32:  # Simple check for non-UUID\n                    id_mapping[tool_call.id] = generate_tool_call_id(tool_call.id)\n\n            # Update tool call IDs if needed\n            updated_tool_calls = [\n                ToolCall(\n                    id=id_mapping.get(tool_call.id, tool_call.id),\n                    name=tool_call.name,\n                    arguments=tool_call.arguments,\n                    required=tool_call.required\n                ) for tool_call in response.tool_calls\n            ]\n\n            # Create AssistantMessage object and add to session\n            assistant_message = AssistantMessage(\n                content=response.content,\n                tool_calls=updated_tool_calls,\n                usage=response.usage\n            )\n            self.session.add_message(assistant_message)\n\n            # Now process each tool call and add the corresponding tool messages\n            for tool_call in response.tool_calls:\n                tool = self.tool_dict.get(tool_call.name)\n                if tool is None:\n                    raise RuntimeError(f\"Unknown tool: {tool_call.name}\")\n\n                try:\n                    kwargs = json.loads(tool_call.arguments)\n                except json.JSONDecodeError:\n                    raise RuntimeError(\n                        f\"Invalid arguments JSON for tool '{tool_call.name}'\"\n                    )\n\n                # Get the potentially updated tool call ID\n                tool_call_id = id_mapping.get(tool_call.id, tool_call.id)\n                try:\n                    # Execute the tool without passing any ID information\n                    tool_result = tool.run(**kwargs)\n\n                    # Create the tool message with the Engine managing the tool_call_id\n                    tool_message = ToolMessage(\n                        content=str(tool_result),\n                        name=tool_call.name,\n                        tool_call_id=tool_call_id,\n                    )\n\n                    if on_tool_call_func is not None:\n                        on_tool_call_func(tool_call.name, kwargs, str(tool_result))\n                except Exception as e:\n                    tool_message = ToolMessage(\n                        content=str(e),\n                        name=tool_call.name,\n                        tool_call_id=tool_call_id,\n                    )\n\n                # Add the tool message (ID is guaranteed to be valid since we manage it)\n                self.session.add_message(tool_message)\n\n            # Continue the session with another send\n            return self._send(model_id, on_tool_call_func)\n\n        return response.content.strip()\n\n    def run(\n            self,\n            get_input_func: Callable[[], None],\n            on_tool_call_func: Callable[[str, dict, str], None] | None,\n            on_response_func: Callable[[str], None],\n    ):\n        try:\n            while user_input := get_input_func():\n                message = UserMessage(content=user_input)\n                self.session.add_message(message)\n                self._checkpoint_if_needed()\n\n                response = self._send(self.default_model_id, on_tool_call_func)\n                message = AssistantMessage(content=response)\n                self.session.add_message(message)\n                self._checkpoint_if_needed()\n\n                on_response_func(response)\n        finally:\n            # Save the session when we're done\n            self.session.save()\n\n    def send_message(\n            self,\n            message: str,\n            model_id: str,\n            on_tool_call_func: Callable[[str, dict, str], None] | None,\n    ) -> str:\n        \"\"\"Send a single message and get a response.\"\"\"\n        user_message = UserMessage(content=message)\n        self.session.add_message(user_message)\n        self._checkpoint_if_needed()\n\n        response = self._send(model_id, on_tool_call_func)\n        assistant_message = AssistantMessage(content=response)\n        self.session.add_message(assistant_message)\n        self._checkpoint_if_needed()\n\n        return response\n\n    def stream_message(\n            self,\n            message: str,\n            model_id: str,\n            on_chunk_func: Callable[[str], None],\n            on_tool_call_func: Callable[[str, dict, str], None] | None = None,\n            available_tool_ids: list[str] | None = None,\n    ) -> str:\n        \"\"\"\n        Send a single message and stream the response.\n\n        Args:\n            message: The message to send\n            model_id: The model ID to use\n            on_chunk_func: Callback function that receives each chunk of the response\n            on_tool_call_func: Callback function for tool calls\n            available_tool_ids: Optional allowlist of tool names the LLM may use\n\n        Returns:\n            The complete response\n        \"\"\"\n        user_message = UserMessage(content=message)\n        self.session.add_message(user_message)\n        self._checkpoint_if_needed()\n\n        llm_provider = self.model_provider_map.get(model_id)\n        if llm_provider is None:\n            raise RuntimeError(f\"Unknown model ID: {model_id}\")\n\n        final_content = \"\"\n        tool_calls_handled = False\n\n        available_tools = self.tool_dict\n        if available_tool_ids is not None:\n            available_tools = {\n                k: v for k, v in self.tool_dict.items() if k in available_tool_ids\n            }\n        try:\n            for response in llm_provider.stream(\n                    self.session.messages, available_tools, model_id\n            ):\n                if response.content != final_content:\n                    new_content = response.content[len(final_content):]\n                    final_content = response.content\n                    if new_content and on_chunk_func:\n                        on_chunk_func(new_content)\n\n                if response.tool_calls and not tool_calls_handled:\n                    tool_calls_handled = True\n\n                    tool_calls_list = []\n                    tool_messages = []\n\n                    for tool_call in response.tool_calls:\n                        tool = self.tool_dict.get(tool_call.name)\n                        if tool is None:\n                            raise RuntimeError(f\"Unknown tool: {tool_call.name}\")\n\n                        tool_call_id = generate_tool_call_id(tool_call.id)\n                        tool_calls_list.append(\n                            ToolCall(\n                                id=tool_call_id,\n                                name=tool_call.name,\n                                arguments=tool_call.arguments,\n                                required=list(available_tools[tool_call.name].required)\n                                if tool_call.name in available_tools else []\n                            )\n                        )\n\n                        try:\n                            kwargs = json.loads(tool_call.arguments)\n                            tool_result = tool.run(**kwargs)\n                        except Exception as e:\n                            tool_result = e\n\n                        tool_messages.append(\n                            ToolMessage(\n                                content=str(tool_result),\n                                name=tool_call.name,\n                                tool_call_id=tool_call_id,\n                            )\n                        )\n\n                    # Create and add the assistant message with tool calls\n                    tool_calls_message = AssistantMessage(\n                        content=final_content,\n                        tool_calls=tool_calls_list\n                    )\n                    self.session.add_message(tool_calls_message)\n\n                    # Add tool result messages\n                    for tool_msg in tool_messages:\n                        self.session.add_message(tool_msg)\n\n            if tool_calls_handled and message:\n                continuation = self._send(model_id, on_tool_call_func)\n                if continuation:\n                    if on_chunk_func:\n                        on_chunk_func(f\"{continuation}\")\n                    final_content += f\"{continuation}\"\n\n        except Exception as e:\n            raise RuntimeError(f\"Error streaming message: {e}\")\n\n        if not tool_calls_handled:\n            assistant_message = AssistantMessage(content=final_content)\n            self.session.add_message(assistant_message)\n            self._checkpoint_if_needed()\n\n        return final_content\n\n    def get_session_id(self) -> str:\n        \"\"\"Get the current session ID.\"\"\"\n        return self.session.session_id\n\n    def list_sessions(self) -> list[dict]:\n        \"\"\"List all available sessions.\"\"\"\n        return self.session_manager.list_sessions()\n\n    def load_session(self, session_id: str) -> bool:\n        \"\"\"\n        Load a specific session.\n\n        Args:\n            session_id: ID of the session to load\n\n        Returns:\n            True if the session was loaded successfully, False otherwise\n        \"\"\"\n        available_sessions = self.session_manager.list_sessions()\n        if session_id not in available_sessions:\n            return False\n\n        self.session.load(session_id)\n        return True\n\n    def delete_session(self, session_id: str) -> bool:\n        \"\"\"\n        Delete a specific session.\n\n        Args:\n            session_id: ID of the session to delete\n\n        Returns:\n            True if the session was deleted successfully, False otherwise\n        \"\"\"\n        # Don't allow deleting the active session\n        if session_id == self.session.session_id:\n            return False\n\n        try:\n            self.session_manager.delete_session(session_id)\n            return True\n        except Exception:\n            return False\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_cebe16260ef5473c94b66718dbd4b7ff"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_8a092802235642499f5b809e8199ef56",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools/memory && cat backend/tools/memory/list_sessions.py && echo '---' && cat backend/tools/memory/get_session_id.py && echo '---' && cat backend/tools/memory/load_session.py && echo '---' && cat backend/tools/memory/delete_session.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_d9be876acb8b4c56baf51142ef3b36e0",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/engine/config.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_a898143de10046ab92025bf54da28e66",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/engine/session.py && echo '---' && cat backend/engine/session_manager.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 10567,
+                "output_tokens": 137
+            }
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/ls -la backend/tools/memory '&&' cat backend/tools/memory/list_sessions.py '&&' echo --- '&&' cat backend/tools/memory/get_session_id.py '&&' echo --- '&&' cat backend/tools/memory/load_session.py '&&' echo --- '&&' cat backend/tools/memory/delete_session.py\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/ls: unrecognized option '---'\nTry '/usr/bin/ls --help' for more information.\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_8a092802235642499f5b809e8199ef56"
+        },
+        {
+            "content": "import json\nimport os\nimport re\nfrom dataclasses import dataclass, field\nfrom pathlib import Path\nfrom types import MappingProxyType\nfrom typing import Optional, Mapping, Any\n\nimport toml\nimport yaml\n\n\n@dataclass\nclass Config:\n    default_model_id: str\n    tools_dir: str\n    mcp_tools_dir: str\n    memory_dir: str\n    session_id: Optional[str] = None\n    checkpoint_interval: int = 3\n    summary_threshold_ratio: float = 0.8\n    tool_config: Mapping[str, dict] = field(default_factory=lambda: MappingProxyType({}))\n    provider_config: Mapping[str, dict] = field(default_factory=lambda: MappingProxyType({}))\n\n    def invariant(self):\n        # Validate required directories\n        assert self.default_model_id, \"default_model_id must be set\"\n        assert os.path.isdir(self.tools_dir), f\"Tools directory not found: {self.tools_dir}\"\n        assert os.path.isdir(self.mcp_tools_dir), f\"MCP tools directory not found: {self.mcp_tools_dir}\"\n        assert os.path.isdir(self.memory_dir), f\"Memory directory not found: {self.memory_dir}\"\n\n    @staticmethod\n    def _interpolate_env_vars(value: Any) -> Any:\n        \"\"\"Recursively interpolate environment variables in a configuration value.\n\n        Supports ${VAR} and $VAR syntax for environment variables.\n        \"\"\"\n        if isinstance(value, str):\n            # Handle ${VAR} syntax\n            if \"${\" in value and \"}\" in value:\n                pattern = r'\\${([a-zA-Z0-9_]+)}'\n                for var_name in re.findall(pattern, value):\n                    env_value = os.environ.get(var_name, '')\n                    value = value.replace(f\"${{{var_name}}}\", env_value)\n            # Handle $VAR syntax\n            elif value.startswith('$') and len(value) > 1:\n                var_name = value[1:]\n                value = os.environ.get(var_name, '')\n\n            return value\n        elif isinstance(value, dict):\n            return {k: Config._interpolate_env_vars(v) for k, v in value.items()}\n        elif isinstance(value, list):\n            return [Config._interpolate_env_vars(item) for item in value]\n        else:\n            return value\n\n    @staticmethod\n    def from_file(filename: str) -> \"Config\":\n        \"\"\"Load configuration from a JSON, YAML, or TOML file.\n\n        The file extension determines the format (.json, .yaml/.yml, or .toml).\n        Required fields in the config file are: tools_dir, memory_dir, and default_model_id.\n        Environment variables in the config are interpolated, supporting both ${VAR} and $VAR syntax.\n        \"\"\"\n        path = Path(filename)\n\n        if not path.exists():\n            raise FileNotFoundError(f\"Configuration file not found: {filename}\")\n\n        file_ext = path.suffix.lower()\n        config_data: dict[str, Any] = {}\n\n        # Load file content based on extension\n        with open(filename, 'r') as f:\n            if file_ext == '.json':\n                config_data = json.load(f)\n            elif file_ext in ('.yaml', '.yml'):\n                config_data = yaml.safe_load(f)\n            elif file_ext == '.toml':\n                config_data = toml.load(f)\n            else:\n                raise ValueError(f\"Unsupported file format: {file_ext}. \"\n                                  \"Supported formats are: .json, .yaml, .yml, .toml\")\n\n        # Interpolate environment variables in the loaded configuration\n        config_data = Config._interpolate_env_vars(config_data)\n\n        # Extract relevant configuration fields\n        tools_dir = config_data.get('tools_dir')\n        mcp_tools_dir = config_data.get('mcp_tools_dir')\n        memory_dir = config_data.get('memory_dir')\n        default_model_id = config_data.get('default_model_id')\n        session_id = config_data.get('session_id')\n        checkpoint_interval = config_data.get('checkpoint_interval', 3)\n        summary_threshold_ratio = config_data.get('summary_threshold_ratio', 0.8)\n        tool_config = config_data.get('tool_config', {})\n        provider_config = config_data.get('provider_config', {})\n\n        # Validate required fields\n        if not tools_dir or not mcp_tools_dir or not memory_dir or not default_model_id:\n            raise ValueError(\"Configuration file must contain 'tools_dir', 'mcp_tools_dir', 'memory_dir', \"\n                              \"and 'default_model_id' fields\")\n\n        # For now, return a Config without llm_providers, which should be initialized\n        # by the Engine class after loading providers using the provider_config\n        conf = Config(\n            default_model_id=default_model_id,\n            tools_dir=tools_dir,\n            mcp_tools_dir=mcp_tools_dir,\n            memory_dir=memory_dir,\n            session_id=session_id,\n            checkpoint_interval=checkpoint_interval,\n            summary_threshold_ratio=summary_threshold_ratio,\n            tool_config=MappingProxyType(tool_config),\n            provider_config=MappingProxyType(provider_config)\n        )\n\n        # memory_dir is owned/written by the app, so create it on demand\n        # rather than requiring it to pre-exist like tools_dir/mcp_tools_dir.\n        os.makedirs(conf.memory_dir, exist_ok=True)\n\n        conf.invariant()\n        return conf\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_d9be876acb8b4c56baf51142ef3b36e0"
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/cat backend/engine/session.py '&&' echo --- '&&' cat backend/engine/session_manager.py\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/cat: unrecognized option '---'\nTry '/usr/bin/cat --help' for more information.\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_a898143de10046ab92025bf54da28e66"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_30ca952bd8604444a11ea2e349c87ec3",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/memory/list_sessions.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_8d16c8fa74aa49c3b7a1c5c19b088aeb",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/memory/get_session_id.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_3c44323c49e340959fe3c3492f8e7e1a",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/memory/load_session.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_c9e46036ea784f588baa78700253f6b0",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/memory/delete_session.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_d40929e2dae04ddbb6b4b10ddd39ed46",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/engine/session.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_3c32f5476132449b8b83032520706f0f",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/engine/session_manager.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 12157,
+                "output_tokens": 131
+            }
+        },
+        {
+            "content": "import json\n\nfrom backend.object_model import Tool\n\n\nclass ListSessions(Tool):\n    \"\"\"Tool to list all available sessions in memory.\"\"\"\n    \n    def __init__(self, engine=None):\n        \"\"\"Initialize the tool.\n        \n        Args:\n            engine: Reference to the Engine instance\n        \"\"\"\n        self.engine = engine\n        \n        super().__init__(\n            name='list_sessions',\n            description='List all available sessions in memory.',\n            parameters=[],\n            required=set()\n        )\n    \n    def run(self, **kwargs):\n        \"\"\"List all available sessions.\n        \n        Returns:\n            String with the details of all stored sessions (id, title and filename)\n        \"\"\"\n        if not self.engine:\n            return \"Error: Engine reference not set.\"\n        \n        sessions = self.engine.list_sessions()\n        \n        if not sessions:\n            return \"No sessions found in memory.\"\n        \n        return \"Available sessions:\\n\" + json.dumps(sessions)",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_30ca952bd8604444a11ea2e349c87ec3"
+        },
+        {
+            "content": "from backend.object_model import Tool\n\n\nclass GetSessionId(Tool):\n    \"\"\"Tool to get the current session ID.\"\"\"\n    \n    def __init__(self, engine=None):\n        \"\"\"Initialize the tool.\n        \n        Args:\n            engine: Reference to the Engine instance\n        \"\"\"\n        self.engine = engine\n        \n        super().__init__(\n            name='get_session_id',\n            description='Get the ID of the current session.',\n            parameters=[],\n            required=set()\n        )\n    \n    def run(self, **kwargs):\n        \"\"\"Get the current session ID.\n        \n        Returns:\n            String with the current session ID\n        \"\"\"\n        if not self.engine:\n            return \"Error: Engine reference not set.\"\n        \n        session_id = self.engine.get_session_id()\n        \n        return f\"Current session ID: {session_id}\"",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_8d16c8fa74aa49c3b7a1c5c19b088aeb"
+        },
+        {
+            "content": "from backend.object_model import Tool, Parameter\n\n\nclass LoadSession(Tool):\n    \"\"\"Tool to load a specific session by ID.\"\"\"\n    \n    def __init__(self, engine=None):\n        \"\"\"Initialize the tool.\n        \n        Args:\n            engine: Reference to the Engine instance\n        \"\"\"\n        self.engine = engine\n        \n        super().__init__(\n            name='load_session',\n            description='Load a specific session by ID.',\n            parameters=[\n                Parameter(\n                    name='session_id',\n                    type='string',\n                    description='ID of the session to load'\n                )\n            ],\n            required={'session_id'}\n        )\n    \n    def run(self, session_id, **kwargs) -> str:\n        \"\"\"Load a specific session.\n        \n        Args:\n            session_id: ID of the session to load\n            \n        Returns:\n            String indicating success or failure\n        \"\"\"\n        if not self.engine:\n            return \"Error: Engine reference not set.\"\n        \n        if not session_id:\n            return \"Error: Session ID is required.\"\n        \n        success = self.engine.load_session(session_id)\n        \n        if success:\n            return f\"Successfully loaded session: {session_id}\"\n        else:\n            return f\"Failed to load session: {session_id}. Session may not exist.\"",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_3c44323c49e340959fe3c3492f8e7e1a"
+        },
+        {
+            "content": "from backend.object_model import Tool, Parameter\n\n\nclass DeleteSession(Tool):\n    \"\"\"Tool to delete a specific session by ID.\"\"\"\n    \n    def __init__(self, engine=None):\n        \"\"\"Initialize the tool.\n        \n        Args:\n            engine: Reference to the Engine instance\n        \"\"\"\n        self.engine = engine\n        \n        super().__init__(\n            name='delete_session',\n            description='Delete a specific session by ID.',\n            parameters=[\n                Parameter(\n                    name='session_id',\n                    type='string',\n                    description='ID of the session to delete'\n                )\n            ],\n            required={'session_id'}\n        )\n    \n    def run(self, session_id, **kwargs):\n        \"\"\"Delete a specific session.\n        \n        Args:\n            session_id: ID of the session to delete\n            \n        Returns:\n            String indicating success or failure\n        \"\"\"\n        if not self.engine:\n            return \"Error: Engine reference not set.\"\n        \n        if not session_id:\n            return \"Error: Session ID is required.\"\n        \n        # Don't allow deleting the current session\n        if session_id == self.engine.get_session_id():\n            return \"Error: Cannot delete the current active session.\"\n        \n        success = self.engine.delete_session(session_id)\n        \n        if success:\n            return f\"Successfully deleted session: {session_id}\"\n        else:\n            return f\"Failed to delete session: {session_id}. Session may not exist.\"",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_c9e46036ea784f588baa78700253f6b0"
+        },
+        {
+            "content": "import json\nimport uuid\nfrom dataclasses import asdict\n\nfrom backend.object_model import Usage, Message, UserMessage, SystemMessage, AssistantMessage, ToolMessage, ToolCall\n\n\ndef dict_to_message(message_dict: dict) -> Message:\n    \"\"\"Convert a dictionary to the appropriate Message object.\"\"\"\n    role = message_dict.get('role', '')\n    content = message_dict.get('content', '')\n\n    if role == 'user':\n        return UserMessage(content=content)\n    elif role == 'system':\n        return SystemMessage(content=content)\n    elif role == 'assistant':\n        tool_calls = None\n        if message_dict.get('tool_calls'):\n            tool_calls = []\n            for tc in message_dict['tool_calls']:\n                # Handle both OpenAI format (with function object) and flat format\n                if 'function' in tc:\n                    # OpenAI format: {\"function\": {\"name\": \"...\", \"arguments\": \"...\"}}\n                    name = tc.get('function', {}).get('name', '')\n                    arguments = tc.get('function', {}).get('arguments', '')\n                else:\n                    # Flat format: {\"name\": \"...\", \"arguments\": {...}}\n                    name = tc.get('name', '')\n                    arguments = tc.get('arguments', '')\n                    # Convert dict arguments to JSON string if needed\n                    if isinstance(arguments, dict):\n                        arguments = json.dumps(arguments)\n\n                tool_calls.append(ToolCall(\n                    id=tc.get('id', ''),\n                    name=name,\n                    arguments=arguments,\n                    required=tc.get('required', [])\n                ))\n        usage = None\n        if message_dict.get('usage'):\n            usage_dict = message_dict['usage']\n            usage = Usage(\n                input_tokens=usage_dict.get('input_tokens', 0),\n                output_tokens=usage_dict.get('output_tokens', 0)\n            )\n        return AssistantMessage(\n            content=content,\n            tool_calls=tool_calls,\n            usage=usage\n        )\n    elif role == 'tool':\n        return ToolMessage(\n            content=content,\n            name=message_dict.get('name', ''),\n            tool_call_id=message_dict.get('tool_call_id', '')\n        )\n    else:\n        # Fallback to base Message\n        return Message(content=content, role=role)\n\n\nclass Session:\n    def __init__(self, memory_dir: str):\n        self.session_id = str(uuid.uuid4())\n        self.title = 'Untitled session ~' + self.session_id\n        self.messages: list[Message] = []\n        self.usage = Usage(0, 0)\n        self.memory_dir = memory_dir\n\n    def add_message(self, message: Message):\n        \"\"\"Add a Message object to the session.\"\"\"\n        self.messages.append(message)\n\n        # Extract usage from AssistantMessage if present\n        if hasattr(message, 'usage') and message.usage:\n            self.usage = Usage(\n                self.usage.input_tokens + message.usage.input_tokens,\n                self.usage.output_tokens + message.usage.output_tokens\n            )\n\n    def save(self):\n        # Convert Message objects to dictionaries for JSON serialization\n        message_dicts = [asdict(msg) for msg in self.messages]\n\n        d = dict(session_id=self.session_id,\n                 title=self.title,\n                 messages=message_dicts,\n                 usage=dict(\n                     input_tokens=self.usage.input_tokens,\n                     output_tokens=self.usage.output_tokens))\n        filename = f\"{self.memory_dir}/{self.session_id}.json\"\n        with open(filename, 'w') as f:\n            json.dump(d, f, indent=4)\n\n    def load(self, session_id: str):\n        \"\"\"Load session from disk, properly deserializing nested objects.\"\"\"\n        filename = f\"{self.memory_dir}/{session_id}.json\"\n        with open(filename, 'r') as f:\n            d = json.load(f)\n        self.session_id = d['session_id']\n        self.title = d['title']\n\n        # Convert message dictionaries back to Message objects\n        self.messages = [dict_to_message(msg) for msg in d['messages']]\n\n        # Deserialize usage directly to a Usage object\n        self.usage = Usage(d['usage']['input_tokens'], d['usage']['output_tokens'])\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_d40929e2dae04ddbb6b4b10ddd39ed46"
+        },
+        {
+            "content": "import json\nimport os\n\n\nclass SessionManager:\n    def __init__(self, memory_dir: str):\n        self.memory_dir = memory_dir\n\n    def set_title(self, session_id: str, title: str):\n        \"\"\"Set the title of a session.\"\"\"\n        sessions = self.list_sessions()\n        if session_id not in sessions:\n            raise RuntimeError(f\"Session {session_id} not found.\")\n\n        filename = sessions[session_id]['filename']\n        with open(filename, 'r+') as f:\n            data = json.load(f)\n            data['title'] = title\n            f.seek(0)\n            json.dump(data, f, indent=4)\n            f.truncate()\n\n    def list_sessions(self) -> dict[str, dict]:\n        \"\"\"List all sessions in the memory directory.\n\n        Returns:\n            A dictionary mapping session IDs to dicts of (title, filename).\n        \"\"\"\n        sessions = {}\n        for f in os.listdir(self.memory_dir):\n            if not f.endswith('.json'):\n                continue\n\n            try:\n                # Get session ID from the filename (dropping the .json extension)\n                session_id = os.path.basename(f).rsplit('.json', 1)[0]\n\n                # Try to open and parse the file to verify it's valid JSON\n                full_path = os.path.join(self.memory_dir, f)\n                with open(full_path, 'r') as file:\n                    try:\n                        session = json.loads(file.read())\n                        sessions[session_id] = dict(title=session['title'], filename=full_path)\n                    except json.JSONDecodeError:\n                        # Skip files with invalid JSON\n                        print(f\"Skipping file with invalid JSON: {f}\")\n                        continue\n            except Exception as e:\n                # Skip any files that cause other errors\n                print(f\"Error parsing session file {f}: {e}\")\n                continue\n\n        return sessions\n\n    def delete_session(self, session_id: str):\n        \"\"\"Delete a session by its ID.\"\"\"\n        sessions = self.list_sessions()\n        if session_id not in sessions:\n            raise RuntimeError(f\"Session {session_id} not found.\")\n\n        filename = sessions[session_id]['filename']\n        os.remove(filename)\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_3c32f5476132449b8b83032520706f0f"
+        },
+        {
+            "content": "Can it implement CommandTool?",
+            "role": "user"
+        },
+        {
+            "content": "Yes \u2014 and in fact, that\u2019s the natural fit for this codebase.\n\n## What I found in the architecture\n\n### Tool model\n`backend/object_model/tool.py` defines a very simple abstract `Tool`:\n\n- `name`\n- `description`\n- `parameters`\n- `required`\n- `run(**kwargs) -> str`\n\nSo any tool just needs to inherit `Tool` and implement `run`.\n\n### `CommandTool`\n`backend/tools/base/command_tool.py` is a generic wrapper around shell commands:\n\n- takes a `command_name`\n- optionally runs as another user via `sudo -u`\n- exposes a single `args` string parameter\n- parses it with `shlex.split`\n- executes via `sh.<command_name>(*args)`\n\nSo yes, a GitHub tool can absolutely be implemented as a `CommandTool`-style wrapper.\n\n---\n\n## But there\u2019s an important nuance\n\n`CommandTool` as currently written is only useful for generic \u201cpass-through\u201d CLI invocation.\n\nFor `gh`, that means:\n\n- **good for quick integration**\n- **not ideal for a polished tool surface**\n\nWhy:\n\n1. It only exposes a single `args` string.\n2. It returns raw command output, not structured data.\n3. It makes it harder to validate arguments.\n4. It encourages arbitrary `gh` usage, which is less safe and less discoverable.\n\n---\n\n## Recommended approach\n\n### Option A: Subclass `CommandTool`\nThis is the fastest path.\n\nExample conceptually:\n\n- `GitHubTool(CommandTool)`\n- `command_name = \"gh\"`\n- `run(args=\"pr list --json number,title\")`\n\nThis works if you want a thin wrapper.\n\n### Option B: Use `CommandTool` as a base, but build specialized tools\nThis is what I\u2019d recommend for your architecture.\n\nCreate tools like:\n\n- `GithubPRList`\n- `GithubPRView`\n- `GithubIssueCreate`\n- `GithubRepoView`\n\nEach tool:\n\n- subclasses `Tool` or a `GhCommandTool`\n- assembles validated `gh` arguments internally\n- returns structured output, ideally parsed JSON\n\nThis aligns better with the rest of the engine.\n\n---\n\n## Best fit for this codebase\n\nGiven how tools are discovered dynamically in `Engine.discover_tools()`:\n\n- any subclass of `Tool` is picked up automatically\n- so a `GhCommandTool` subclass would be discovered just like the memory tools\n\nThat means you can implement:\n\n- a generic `GhCommandTool` base class\n- then a set of concrete GitHub tools\n\nExample design:\n\n```python\nclass GhCommandTool(CommandTool):\n    def __init__(self):\n        super().__init__(command_name=\"gh\", doc_link=\"https://cli.github.com/manual/\")\n```\n\nThen:\n\n```python\nclass GithubPrList(GhCommandTool):\n    ...\n```\n\nBut in practice, I\u2019d probably **not** use the existing `CommandTool.run()` directly for GitHub if you want `--json` parsing and argument validation.\n\n---\n\n## My recommendation\n\n### If you want something quick:\nYes, implement it as a `CommandTool`.\n\n### If you want something robust:\nCreate a GitHub-specific tool base that:\n\n- uses `gh`\n- returns parsed JSON when possible\n- defines explicit parameters instead of raw `args`\n- reuses the `Tool` interface, not necessarily `CommandTool`\n\n---\n\n## Small architectural note\n\nThe current `CommandTool` uses `sh`:\n```python\nimport sh\n```\n\nThat means the environment depends on the `sh` Python package, and the command execution style is shell-wrapper based. For a `gh` integration, I\u2019d consider a more explicit subprocess-based runner if you need:\n\n- better timeout handling\n- precise exit codes\n- JSON parsing\n- easier error capture\n\n---\n\n## Bottom line\n\n**Yes, it can implement `CommandTool`.**\nBut for GitHub, I\u2019d use `CommandTool` only as a starting point, and then evolve into a dedicated `GhTool` base with explicit schemas and structured output.\n\nIf you want, I can now propose:\n1. a concrete `GhCommandTool` base class for this repo, or  \n2. the first 3 GitHub tools implemented in the same style as the existing memory tools.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "Nice, show me the code first, name the class as Github",
+            "role": "user"
+        },
+        {
+            "content": "Below is a clean starting implementation that follows this repo\u2019s tool architecture and uses `gh` under the hood.\n\nIt defines a base class named **`Github`** and a few concrete tools as examples.\n\n## `backend/tools/github/github.py`\n\n```python\nimport json\nimport shlex\nimport subprocess\nfrom typing import Optional\n\nfrom backend.object_model import Tool, Parameter\n\n\nclass Github(Tool):\n    def __init__(\n        self,\n        name: str = \"github\",\n        description: str = \"GitHub CLI tool using gh. See https://cli.github.com/manual/\",\n        parameters: Optional[list[Parameter]] = None,\n        required: Optional[set[str]] = None,\n    ):\n        super().__init__(\n            name=name,\n            description=description,\n            parameters=parameters or [\n                Parameter(\n                    name=\"args\",\n                    type=\"string\",\n                    description=\"command-line arguments for gh\"\n                )\n            ],\n            required=required or {\"args\"},\n        )\n\n    def run(self, **kwargs) -> str:\n        args = shlex.split(kwargs[\"args\"])\n        cmd = [\"gh\", *args]\n\n        try:\n            result = subprocess.run(\n                cmd,\n                capture_output=True,\n                text=True,\n                check=False,\n            )\n        except FileNotFoundError:\n            return \"Error: gh CLI is not installed or not available in PATH.\"\n\n        if result.returncode != 0:\n            err = result.stderr.strip() or result.stdout.strip()\n            return f\"Error running gh: {err}\"\n\n        return result.stdout.strip()\n```\n\n---\n\n## Example specialized tools built on top of `Github`\n\n### `backend/tools/github/repo_view.py`\n\n```python\nimport json\nimport subprocess\n\nfrom backend.object_model import Parameter\nfrom backend.tools.github.github import Github\n\n\nclass GithubRepoView(Github):\n    def __init__(self):\n        super().__init__(\n            name=\"github_repo_view\",\n            description=\"View repository information using gh repo view.\",\n            parameters=[\n                Parameter(name=\"repo\", type=\"string\", description=\"Repository in owner/name format\"),\n            ],\n            required={\"repo\"},\n        )\n\n    def run(self, **kwargs) -> str:\n        repo = kwargs[\"repo\"]\n        cmd = [\n            \"gh\",\n            \"repo\",\n            \"view\",\n            repo,\n            \"--json\",\n            \"name,description,stargazerCount,forkCount,url,visibility\",\n        ]\n\n        result = subprocess.run(cmd, capture_output=True, text=True, check=False)\n\n        if result.returncode != 0:\n            err = result.stderr.strip() or result.stdout.strip()\n            return f\"Error running gh repo view: {err}\"\n\n        try:\n            data = json.loads(result.stdout)\n            return json.dumps(data, indent=2)\n        except json.JSONDecodeError:\n            return result.stdout.strip()\n```\n\n---\n\n### `backend/tools/github/pr_list.py`\n\n```python\nimport json\nimport subprocess\n\nfrom backend.object_model import Parameter\nfrom backend.tools.github.github import Github\n\n\nclass GithubPrList(Github):\n    def __init__(self):\n        super().__init__(\n            name=\"github_pr_list\",\n            description=\"List pull requests using gh pr list.\",\n            parameters=[\n                Parameter(name=\"limit\", type=\"integer\", description=\"Maximum number of PRs to return\"),\n                Parameter(name=\"state\", type=\"string\", description=\"PR state: open, closed, merged, all\"),\n            ],\n            required=set(),\n        )\n\n    def run(self, **kwargs) -> str:\n        cmd = [\"gh\", \"pr\", \"list\", \"--json\", \"number,title,state,author,url,updatedAt\"]\n\n        if \"limit\" in kwargs and kwargs[\"limit\"] is not None:\n            cmd += [\"--limit\", str(kwargs[\"limit\"])]\n\n        if \"state\" in kwargs and kwargs[\"state\"]:\n            cmd += [\"--state\", kwargs[\"state\"]]\n\n        result = subprocess.run(cmd, capture_output=True, text=True, check=False)\n\n        if result.returncode != 0:\n            err = result.stderr.strip() or result.stdout.strip()\n            return f\"Error running gh pr list: {err}\"\n\n        try:\n            data = json.loads(result.stdout)\n            return json.dumps(data, indent=2)\n        except json.JSONDecodeError:\n            return result.stdout.strip()\n```\n\n---\n\n## Why I\u2019d structure it this way\n\n- `Github` is the base abstraction, matching your request\n- concrete tools are small and discoverable by the engine\n- each tool has explicit parameters instead of raw `args`\n- JSON output is preserved when available\n\n---\n\n## One improvement I\u2019d strongly suggest\nInstead of duplicating `subprocess.run(...)` in each tool, extract a helper inside `Github`:\n\n- `_run_gh(self, args: list[str]) -> str`\n- handles errors, JSON parsing, and missing CLI checks\n\nThen the specialized tools stay very small.\n\nIf you want, I can next give you:\n\n1. a **better refactor** where `Github` is a reusable base with `_run_gh()`, or  \n2. the **exact files to add** for a first working GitHub tool set in `/backend/tools/github/`.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "I don't think it need to have a run method() separately",
+            "role": "user"
+        },
+        {
+            "content": "Agreed \u2014 if `Github` is meant to be the concrete tool, it doesn\u2019t need a separate wrapper hierarchy just for the sake of it.\n\nGiven this codebase, the simplest fit is:\n\n- make `Github` a `Tool`\n- have it expose a single `args` parameter like `CommandTool`\n- implement `run()` directly in `Github`\n- optionally allow config to set `gh` subcommands or a repo context later\n\nSo yes: **one `Github` class with `run()` is enough** if your goal is a single generic CLI tool.\n\n## What that would look like\n\n```python\nimport shlex\nimport subprocess\n\nfrom backend.object_model import Tool, Parameter\n\n\nclass Github(Tool):\n    def __init__(self):\n        super().__init__(\n            name=\"github\",\n            description=\"GitHub CLI tool using gh. See https://cli.github.com/manual/\",\n            parameters=[\n                Parameter(\n                    name=\"args\",\n                    type=\"string\",\n                    description=\"command-line arguments for gh\"\n                )\n            ],\n            required={\"args\"},\n        )\n\n    def run(self, **kwargs) -> str:\n        args = shlex.split(kwargs[\"args\"])\n        cmd = [\"gh\", *args]\n\n        try:\n            result = subprocess.run(\n                cmd,\n                capture_output=True,\n                text=True,\n                check=False,\n            )\n        except FileNotFoundError:\n            return \"Error: gh CLI is not installed or not available in PATH.\"\n\n        if result.returncode != 0:\n            stderr = result.stderr.strip()\n            stdout = result.stdout.strip()\n            return f\"Error running gh: {stderr or stdout}\"\n\n        return result.stdout.strip()\n```\n\n---\n\n## Why this matches your architecture\n\nThis repo already has a generic command-wrapper pattern in `CommandTool`, but:\n\n- `Engine.discover_tools()` only cares that the class subclasses `Tool`\n- it instantiates the class with no args\n- it calls `run(**kwargs)`\n\nSo a single `Github` tool works cleanly.\n\n---\n\n## One thing I\u2019d keep in mind\nIf you name the class `Github`, I\u2019d still recommend the tool name be:\n\n```python\nname=\"github\"\n```\n\nbecause that is what the LLM will reference as the tool name.\n\n---\n\n## Slightly better version\nYou may want to make the command root configurable later:\n\n- default: `gh`\n- optional `repo`\n- optional `hostname`\n\nBut for now, the simplest version above is fine.\n\nIf you want, I can now show you:\n1. the exact file path and import layout to add this tool into `/backend/tools`, or  \n2. a version that supports both raw `args` and a safer `command` field.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "Just implement based on CommmandTool base class",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_a7ee21b0ad00449a8e449e1e23d7bb84",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_1079517a30c644d980c01ee7324509e5",
+                    "name": "ls",
+                    "arguments": "{\"args\": \"-la backend/tools/base\"}",
+                    "required": [
+                        "args"
+                    ]
+                },
+                {
+                    "id": "tool_59eb9387baf04bc49fa6a6097042346f",
+                    "name": "cat",
+                    "arguments": "{\"args\": \"backend/tools/__init__.py && echo '---' && cat backend/tools/base/__init__.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "total 32\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:29 ..\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 base\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:52 bootstrap\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:50 file_system\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin    0 Aug 26 23:01 __init__.py\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 memory\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 __pycache__\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 26 23:52 test_runner\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_a7ee21b0ad00449a8e449e1e23d7bb84"
+        },
+        {
+            "content": "total 16\ndrwxrwxr-x 3 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 .\ndrwxrwxr-x 8 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 ..\n-rw-rw-r-- 1 ezycloudx-admin ezycloudx-admin  938 Aug 27 00:06 command_tool.py\ndrwxrwxr-x 2 ezycloudx-admin ezycloudx-admin 4096 Aug 27 00:24 __pycache__\n",
+            "role": "tool",
+            "name": "ls",
+            "tool_call_id": "tool_1079517a30c644d980c01ee7324509e5"
+        },
+        {
+            "content": "\n\n  RAN: /usr/bin/cat backend/tools/__init__.py '&&' echo --- '&&' cat backend/tools/base/__init__.py\n\n  STDOUT:\n\n\n  STDERR:\n/usr/bin/cat: unrecognized option '---'\nTry '/usr/bin/cat --help' for more information.\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_59eb9387baf04bc49fa6a6097042346f"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_8fac32cf666c41a99426bc55ac5987aa",
+                    "name": "echo",
+                    "arguments": "{\"file_path\":\"backend/tools/github.py\",\"content\":\"import sh\\nfrom backend.tools.base.command_tool import CommandTool\\n\\n\\nclass Github(CommandTool):\\n    def __init__(self, user: str | None = None):\\n        super().__init__(\\n            command_name='gh',\\n            user=user,\\n            doc_link='https://cli.github.com/manual/'\\n        )\\n        self.name = 'github'\\n        self.description = 'GitHub CLI tool using gh. See https://cli.github.com/manual/'\\n\"}",
+                    "required": [
+                        "content",
+                        "file_path"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 18194,
+                "output_tokens": 129
+            }
+        },
+        {
+            "content": "Content written to backend/tools/github.py",
+            "role": "tool",
+            "name": "echo",
+            "tool_call_id": "tool_8fac32cf666c41a99426bc55ac5987aa"
+        },
+        {
+            "content": "just do it. Implement the code",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_3ed0b0c763d845be8baddf4accb35a02",
+                    "name": "cat",
+                    "arguments": "{\"args\":\"backend/tools/github.py\"}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "import sh\nfrom backend.tools.base.command_tool import CommandTool\n\n\nclass Github(CommandTool):\n    def __init__(self, user: str | None = None):\n        super().__init__(\n            command_name='gh',\n            user=user,\n            doc_link='https://cli.github.com/manual/'\n        )\n        self.name = 'github'\n        self.description = 'GitHub CLI tool using gh. See https://cli.github.com/manual/'\n",
+            "role": "tool",
+            "name": "cat",
+            "tool_call_id": "tool_3ed0b0c763d845be8baddf4accb35a02"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_b715e7f2d8674dc8961457432df23982",
+                    "name": "echo",
+                    "arguments": "{\"file_path\":\"backend/tools/github.py\",\"content\":\"from backend.tools.base.command_tool import CommandTool\\n\\n\\nclass Github(CommandTool):\\n    def __init__(self, user: str | None = None):\\n        super().__init__(\\n            command_name='gh',\\n            user=user,\\n            doc_link='https://cli.github.com/manual/'\\n        )\\n        self.name = 'github'\\n        self.description = 'GitHub CLI tool using gh. See https://cli.github.com/manual/'\\n\"}",
+                    "required": [
+                        "content",
+                        "file_path"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 18468,
+                "output_tokens": 126
+            }
+        },
+        {
+            "content": "Content written to backend/tools/github.py",
+            "role": "tool",
+            "name": "echo",
+            "tool_call_id": "tool_b715e7f2d8674dc8961457432df23982"
+        },
+        {
+            "content": "no. make a directory in tools name github and move github.py to it",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_20b900e9a5d741afbaccbfcd81f18db0",
+                    "name": "echo",
+                    "arguments": "{\"file_path\":\"backend/tools/github/__init__.py\",\"content\":\"from .github import Github\\n\"}",
+                    "required": [
+                        "content",
+                        "file_path"
+                    ]
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "Content written to backend/tools/github/__init__.py",
+            "role": "tool",
+            "name": "echo",
+            "tool_call_id": "tool_20b900e9a5d741afbaccbfcd81f18db0"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_39efe3e24771414da8082dec63295131",
+                    "name": "echo",
+                    "arguments": "{\"file_path\":\"backend/tools/github/github.py\",\"content\":\"from backend.tools.base.command_tool import CommandTool\\n\\n\\nclass Github(CommandTool):\\n    def __init__(self, user: str | None = None):\\n        super().__init__(\\n            command_name='gh',\\n            user=user,\\n            doc_link='https://cli.github.com/manual/'\\n        )\\n        self.name = 'github'\\n        self.description = 'GitHub CLI tool using gh. See https://cli.github.com/manual/'\\n\"}",
+                    "required": [
+                        "content",
+                        "file_path"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 18682,
+                "output_tokens": 127
+            }
+        },
+        {
+            "content": "Content written to backend/tools/github/github.py",
+            "role": "tool",
+            "name": "echo",
+            "tool_call_id": "tool_39efe3e24771414da8082dec63295131"
+        },
+        {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_42f3b85222d545ae8ff4de71c073ca1a",
+                    "name": "echo",
+                    "arguments": "{\"file_path\":\"backend/tools/github.py\",\"content\":\"from backend.tools.github.github import Github\\n\"}",
+                    "required": [
+                        "content",
+                        "file_path"
+                    ]
+                }
+            ],
+            "usage": {
+                "input_tokens": 18827,
+                "output_tokens": 31
+            }
+        },
+        {
+            "content": "Content written to backend/tools/github.py",
+            "role": "tool",
+            "name": "echo",
+            "tool_call_id": "tool_42f3b85222d545ae8ff4de71c073ca1a"
+        },
+        {
+            "content": "similar but for git",
+            "role": "user"
+        }
+    ],
+    "usage": {
+        "input_tokens": 112155,
+        "output_tokens": 1039
+    }
+}

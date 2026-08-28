@@ -10,7 +10,9 @@ class CommandTool(Tool):
         self.user = user
         description = f'{command_name} tool. ' + f'See {doc_link}' if doc_link else ''
         parameters = [Parameter(name='args', type='string', description=f'command-line arguments for {command_name}')]
-        required = {'args'}
+        # `args` is optional: many commands (e.g. pwd) take none, and models
+        # routinely omit it. Missing/empty args means "run with no arguments".
+        required = set()
         super().__init__(
             name=command_name,
             description=description,
@@ -19,7 +21,7 @@ class CommandTool(Tool):
         )
 
     def run(self, **kwargs):
-        args = shlex.split(kwargs['args'])
+        args = shlex.split(kwargs.get('args') or '')
         if self.user is not None:
             return sh.sudo('-u', self.user, self.command_name, *args)
         else:

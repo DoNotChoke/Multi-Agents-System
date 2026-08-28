@@ -434,7 +434,7 @@ class Engine:
                         on_tool_call_func(tool_call.name, kwargs, str(tool_result))
                 except Exception as e:
                     tool_message = ToolMessage(
-                        content=str(e),
+                        content=f"{type(e).__name__}: {e}",
                         name=tool_call.name,
                         tool_call_id=tool_call_id,
                     )
@@ -560,7 +560,7 @@ class Engine:
                             kwargs = json.loads(tool_call.arguments)
                             tool_result = tool.run(**kwargs)
                         except Exception as e:
-                            tool_result = e
+                            tool_result = f"{type(e).__name__}: {e}"
 
                         tool_messages.append(
                             ToolMessage(

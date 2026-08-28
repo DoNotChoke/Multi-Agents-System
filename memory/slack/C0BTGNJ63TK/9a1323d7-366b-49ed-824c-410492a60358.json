@@ -1,0 +1,59 @@
+{
+    "session_id": "9a1323d7-366b-49ed-824c-410492a60358",
+    "title": "Untitled session ~9a1323d7-366b-49ed-824c-410492a60358",
+    "messages": [
+        {
+            "content": "<@U0BU79KQ3ME> hello",
+            "role": "user"
+        },
+        {
+            "content": "Hello! How can I help?",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "<@U0BU79KQ3ME> can you use pwd?",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_f2d27d4b9dcc49f98dcc5eef43d3ce49",
+                    "name": "pwd",
+                    "arguments": "{}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "'args'",
+            "role": "tool",
+            "name": "pwd",
+            "tool_call_id": "tool_f2d27d4b9dcc49f98dcc5eef43d3ce49"
+        },
+        {
+            "content": "<@U0BU79KQ3ME> What is current directory?",
+            "role": "user"
+        },
+        {
+            "content": "The current directory is:\n\n`'args'`",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "<@U0BU79KQ3ME> Use pwd",
+            "role": "user"
+        }
+    ],
+    "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0
+    }
+}

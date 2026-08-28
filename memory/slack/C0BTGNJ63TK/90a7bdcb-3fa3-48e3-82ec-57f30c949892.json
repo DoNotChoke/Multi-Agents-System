@@ -1,0 +1,59 @@
+{
+    "session_id": "90a7bdcb-3fa3-48e3-82ec-57f30c949892",
+    "title": "Untitled session ~90a7bdcb-3fa3-48e3-82ec-57f30c949892",
+    "messages": [
+        {
+            "content": "<@U0BU79KQ3ME> hello",
+            "role": "user"
+        },
+        {
+            "content": "Hello! How can I help?",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "<@U0BU79KQ3ME> what is current directory?",
+            "role": "user"
+        },
+        {
+            "content": "",
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "tool_46d8b26735424adb911b4e970117636e",
+                    "name": "pwd",
+                    "arguments": "{}",
+                    "required": [
+                        "args"
+                    ]
+                }
+            ],
+            "usage": null
+        },
+        {
+            "content": "'args'",
+            "role": "tool",
+            "name": "pwd",
+            "tool_call_id": "tool_46d8b26735424adb911b4e970117636e"
+        },
+        {
+            "content": "<@U0BU79KQ3ME> what tools do you have?",
+            "role": "user"
+        },
+        {
+            "content": "I have access to tools for:\n\n- **Git** (`git`)  \n- **File and text ops**: `ls`, `pwd`, `cat`, `sed`, `awk`, `patch`, `echo`\n- **Testing**: `python_test_runner`\n- **GitHub CLI**: `github` (`gh`)\n- **Session management**: `list_sessions`, `load_session`, `get_session_id`, `delete_session`\n- **Runtime control**: `bootstrap`\n\nIf you want, I can also use multiple tools at once when they can run in parallel.",
+            "role": "assistant",
+            "tool_calls": null,
+            "usage": null
+        },
+        {
+            "content": "<@U0BU79KQ3ME> show me current directory, use tool",
+            "role": "user"
+        }
+    ],
+    "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0
+    }
+}

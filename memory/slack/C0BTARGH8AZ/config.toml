@@ -1,0 +1,21 @@
+# AI-6 Slack frontend configuration
+#
+# Paths are relative to the repo root, so run the app from there:
+#   .venv/bin/python -m frontend.slack.app
+#
+# create_channel_engine() (frontend/slack/utils.py) uses this as a base and
+# redirects `memory_dir` to a per-channel subdirectory of the value below.
+
+default_model_id = "gpt-5.4-mini"
+tools_dir = "backend/tools"
+mcp_tools_dir = "backend/mcp_tools"
+memory_dir = "memory/slack/C0BTARGH8AZ"
+checkpoint_interval = 3
+summary_threshold_ratio = 0.8
+
+[provider_config.openai]
+api_key = "${OPENAI_API_KEY}"
+default_model = "gpt-5.4-mini"
+
+[provider_config.ollama]
+model = "qwen2.5-coder:32b"
